@@ -1,0 +1,9 @@
+﻿numpy
+pandas
+openpyxl
+python-dotenv
+fastapi
+uvicorn
+pydantic
+python-multipart
+plotly

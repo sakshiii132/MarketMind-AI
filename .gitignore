@@ -1,0 +1,71 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+.Python
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# Dataset and user-uploaded files
+*.csv
+*.xlsx
+*.xls
+*.parquet
+*.db
+*.sqlite
+*.sqlite3
+uploads/
+datasets/
+data/raw/
+data/processed/
+
+# Generated reports and exports
+reports/generated/
+exports/
+*.zip
+
+# Logs
+*.log
+logs/
+
+# IDE and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Node.js
+node_modules/
+dist/
+build/
+.next/
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Temporary and backup files
+*.tmp
+*.bak
+*_backup.py
+*_before_*.py
+
+# Docker and local runtime data
+.docker/
+docker-data/
