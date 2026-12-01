@@ -1,8 +1,10 @@
-﻿import io
+﻿
+import io
 import os
 import re
 import json
 import zipfile
+import secrets
 from collections import Counter
 from datetime import datetime
 
@@ -17,8 +19,9 @@ from fastapi import (
     Form,
     HTTPException,
     UploadFile,
+    Depends,
+    Header,
 )
-
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from cleaning import detect_cleaning_issues, apply_cleaning
@@ -44,9 +47,59 @@ MAX_XLSX_UNCOMPRESSED = 100 * 1024 * 1024
 MAX_XLSX_FILES = 2_000
 MAX_COMPRESSION_RATIO = 100
 
+
+# ==================================================
+# SECURITY CONFIGURATION
+# ==================================================
+
+API_KEY = os.getenv("MARKETMIND_API_KEY")
+
+
+def verify_api_key(
+    authorization: str = Header(default=None),
+):
+    if not API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="API authentication is not configured.",
+        )
+
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid authentication credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    provided_key = authorization[len("Bearer "):]
+
+    if not provided_key:
+        raise HTTPException(
+            status_code=401,
+            detail="Missing authentication credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not secrets.compare_digest(provided_key, API_KEY):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authentication credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return True
+
+
+# ==================================================
+# FASTAPI APPLICATION
+# ==================================================
+
 app = FastAPI(
     title="MarketMind AI - NEXUS",
-    description="Data Intelligence Agent with Analytics, Visualizations, Anomaly Detection and Data Cleaning",
+    description=(
+        "Data Intelligence Agent with Analytics, Visualizations, "
+        "Anomaly Detection and Data Cleaning"
+    ),
     version=APP_VERSION,
 )
 
@@ -92,8 +145,10 @@ def safe_value(value):
 
     try:
         missing = pd.isna(value)
+
         if isinstance(missing, (bool, np.bool_)) and missing:
             return None
+
     except (TypeError, ValueError):
         pass
 
@@ -120,11 +175,18 @@ def detect_date_columns(df):
     detected = []
 
     keywords = [
-        "date", "time", "timestamp", "created",
-        "updated", "transaction", "order", "purchase",
+        "date",
+        "time",
+        "timestamp",
+        "created",
+        "updated",
+        "transaction",
+        "order",
+        "purchase",
     ]
 
     for col in df.columns:
+
         if not (
             pd.api.types.is_object_dtype(df[col])
             or pd.api.types.is_string_dtype(df[col])
@@ -161,6 +223,7 @@ def analyze_numerical_columns(df):
     results = {}
 
     for col in get_numeric_columns(df):
+
         values = pd.to_numeric(
             df[col],
             errors="coerce",
@@ -186,7 +249,10 @@ def analyze_numerical_columns(df):
             "count": int(values.count()),
             "mean": safe_number(values.mean()),
             "median": safe_number(values.median()),
-            "mode": safe_number(modes.iloc[0]) if not modes.empty else None,
+            "mode": (
+                safe_number(modes.iloc[0])
+                if not modes.empty else None
+            ),
             "standard_deviation": safe_number(values.std()),
             "minimum": safe_number(values.min()),
             "q1": safe_number(q1),
@@ -202,15 +268,12 @@ def analyze_numerical_columns(df):
 # CATEGORICAL ANALYSIS
 # ==================================================
 
-# NOTE: the function header and the two setup lines below were missing from
-# the file you sent (only the loop body and `return results` survived).
-# They are the minimum the surviving loop needs (`results`, `numeric_columns`).
-# If your backup has the original header, prefer that version.
 def analyze_categorical_columns(df):
     results = {}
     numeric_columns = get_numeric_columns(df)
 
     for col in df.columns:
+
         if col in numeric_columns:
             continue
 
@@ -231,7 +294,10 @@ def analyze_categorical_columns(df):
         results[str(col)] = {
             "unique_values": int(values.nunique()),
             "top_values": [
-                {"value": str(value), "count": int(count)}
+                {
+                    "value": str(value),
+                    "count": int(count),
+                }
                 for value, count in frequency.items()
             ],
         }
@@ -268,6 +334,7 @@ def analyze_business_performance(df):
     ]
 
     for col in categorical_columns:
+
         category_values = df[col].fillna("(Missing)").astype(str)
 
         grouped = df.groupby(
@@ -279,9 +346,11 @@ def analyze_business_performance(df):
         category_results = []
 
         for category, group in grouped:
+
             metrics = {}
 
             for metric in numeric_columns:
+
                 values = pd.to_numeric(
                     group[metric],
                     errors="coerce",
@@ -289,8 +358,14 @@ def analyze_business_performance(df):
 
                 metrics[str(metric)] = {
                     "count": int(values.count()),
-                    "sum": safe_number(values.sum()) if not values.empty else None,
-                    "mean": safe_number(values.mean()) if not values.empty else None,
+                    "sum": (
+                        safe_number(values.sum())
+                        if not values.empty else None
+                    ),
+                    "mean": (
+                        safe_number(values.mean())
+                        if not values.empty else None
+                    ),
                 }
 
             category_results.append({
@@ -307,12 +382,14 @@ def analyze_business_performance(df):
         highest_performance = {}
 
         for metric in metric_columns:
+
             valid = [
                 item for item in category_results
                 if item["metrics"][str(metric)]["sum"] is not None
             ]
 
             if valid:
+
                 best = max(
                     valid,
                     key=lambda item: item["metrics"][str(metric)]["sum"],
@@ -346,12 +423,16 @@ def analyze_dates(df):
     numeric_columns = get_numeric_columns(df)
 
     for col in date_columns:
+
         valid_dates = df[col].dropna()
 
         if valid_dates.empty:
             continue
 
-        date_range = (valid_dates.max() - valid_dates.min()).days
+        date_range = (
+            valid_dates.max() - valid_dates.min()
+        ).days
+
         frequency = "D" if date_range <= 90 else "MS"
 
         trend_df = df[[col] + numeric_columns].copy()
@@ -363,9 +444,11 @@ def analyze_dates(df):
             )
 
         trend_df = trend_df.set_index(col)
+
         trends = []
 
         for metric in numeric_columns:
+
             grouped = trend_df[metric].resample(frequency)
 
             sums = grouped.sum(min_count=1)
@@ -374,6 +457,7 @@ def analyze_dates(df):
             metric_trends = []
 
             for period in sums.index:
+
                 metric_trends.append({
                     "period": period.isoformat(),
                     "sum": safe_number(sums.loc[period]),
@@ -389,7 +473,9 @@ def analyze_dates(df):
             "minimum_date": valid_dates.min().isoformat(),
             "maximum_date": valid_dates.max().isoformat(),
             "date_range_days": int(date_range),
-            "trend_frequency": "daily" if frequency == "D" else "monthly",
+            "trend_frequency": (
+                "daily" if frequency == "D" else "monthly"
+            ),
             "trends": trends,
         }
 
@@ -410,12 +496,15 @@ def analyze_correlations(df):
         }
 
     correlation = df[numeric_columns].corr(method="pearson")
+
     matrix = {}
 
     for row in correlation.index:
+
         matrix[str(row)] = {}
 
         for col in correlation.columns:
+
             matrix[str(row)][str(col)] = safe_number(
                 correlation.loc[row, col]
             )
@@ -436,6 +525,7 @@ def analyze_data_quality(df):
     missing_by_column = {}
 
     for col in df.columns:
+
         missing_by_column[str(col)] = {
             "missing_count": int(df[col].isna().sum()),
             "missing_percentage": safe_number(
@@ -457,8 +547,8 @@ def analyze_data_quality(df):
 def analyze_cleaning_recommendations(df):
     recommendations = []
 
-    
     for col in df.columns:
+
         missing_count = int(df[col].isna().sum())
 
         if missing_count == 0:
@@ -470,6 +560,7 @@ def analyze_cleaning_recommendations(df):
             continue
 
         percentage = missing_count / total_rows * 100
+
         valid_values = df[col].dropna()
         valid_count = len(valid_values)
 
@@ -480,145 +571,183 @@ def analyze_cleaning_recommendations(df):
         )
 
         confidence = "Medium"
-        reason = "Some records do not contain a value in this column."
+
+        reason = (
+            "Some records do not contain a value in this column."
+        )
+
         impact = (
             "Missing values may affect summaries and downstream analysis."
         )
 
-        # 1. Date columns
         if pd.api.types.is_datetime64_any_dtype(df[col]):
+
             method = (
                 "Investigate missing dates before filling. "
                 "Check whether dates were never recorded or are unavailable."
             )
+
             confidence = "High"
-            reason = "Missing dates may represent incomplete business events."
+
+            reason = (
+                "Missing dates may represent incomplete business events."
+            )
+
             impact = (
                 "Filling incorrect dates can distort time-series analysis, "
                 "forecasting and event sequences."
             )
 
-        # 2. Extremely high missingness
         elif percentage > 50:
+
             method = (
                 "Review this column before imputation. "
                 "Consider whether the column should be retained."
             )
+
             confidence = "High"
+
             reason = (
                 "More than half of the column's records are missing."
             )
+
             impact = (
                 "Imputation may introduce substantial bias when "
                 "most of the original values are unavailable."
             )
 
-        # 3. Numeric columns
         elif is_numeric_column(df[col]):
 
             if valid_count < 5:
+
                 method = (
                     "Investigate the available values before "
                     "choosing an imputation strategy."
                 )
+
                 confidence = "Low"
+
                 reason = (
                     "Too few valid numeric observations are available "
                     "for a reliable statistical recommendation."
                 )
+
                 impact = (
                     "Mean or median estimates may be unreliable "
                     "with very few observations."
                 )
 
             else:
+
                 skewness = valid_values.skew()
 
                 if pd.isna(skewness):
+
                     method = (
                         "Review the numeric distribution before filling."
                     )
+
                     confidence = "Low"
+
                     reason = (
                         "The distribution could not be assessed reliably."
                     )
+
                     impact = (
                         "An unsuitable imputation method may distort "
                         "numeric statistics."
                     )
 
                 elif abs(skewness) >= 1:
+
                     method = "Median imputation"
                     confidence = "High"
+
                     reason = (
                         "The numeric distribution is strongly skewed."
                     )
+
                     impact = (
                         "Median imputation is generally less sensitive "
                         "to extreme values than mean imputation."
                     )
 
                 else:
+
                     method = "Mean imputation"
                     confidence = "Medium"
+
                     reason = (
                         "The numeric distribution is relatively balanced."
                     )
+
                     impact = (
                         "Mean imputation may help preserve the overall "
                         "average, but can still reduce natural variation."
                     )
 
-        # 4. Categorical and other non-numeric columns
         else:
+
             if valid_count == 0:
+
                 method = (
                     "Review this column. No valid values are available "
                     "to determine an appropriate replacement."
                 )
+
                 confidence = "Low"
+
                 reason = "The entire column is missing."
+
                 impact = (
                     "There is no observed information available "
                     "to support an imputation decision."
                 )
 
             else:
+
                 frequencies = valid_values.value_counts(
                     normalize=True,
-                    dropna=True
+                    dropna=True,
                 )
 
                 dominant_percentage = (
                     float(frequencies.iloc[0]) * 100
-                    if not frequencies.empty
-                    else 0
+                    if not frequencies.empty else 0
                 )
 
                 if dominant_percentage >= 50:
+
                     method = (
                         "Consider mode imputation after reviewing "
                         "the dominant category."
                     )
+
                     confidence = "Medium"
+
                     reason = (
                         "One category represents at least half "
                         "of the available observations."
                     )
+
                     impact = (
                         "Mode imputation may increase the frequency "
                         "of the dominant category."
                     )
 
                 else:
+
                     method = (
                         "Consider an Unknown category or "
                         "investigate the missing records."
                     )
+
                     confidence = "Medium"
+
                     reason = (
                         "No single category dominates the available data."
                     )
+
                     impact = (
                         "Replacing missing values with the mode may "
                         "artificially change category frequencies."
@@ -640,6 +769,7 @@ def analyze_cleaning_recommendations(df):
     duplicate_count = int(df.duplicated().sum())
 
     if duplicate_count:
+
         percentage = duplicate_count / len(df) * 100
 
         recommendations.append({
@@ -648,21 +778,23 @@ def analyze_cleaning_recommendations(df):
             "count": duplicate_count,
             "percentage": safe_number(percentage),
             "severity": "High" if percentage >= 5 else "Medium",
-            "recommendation": "Review duplicate records and remove only confirmed duplicates.",
+            "recommendation": (
+                "Review duplicate records and remove only confirmed duplicates."
+            ),
             "reason": "Identical rows may represent repeated records.",
-            "impact_assessment": "Duplicates can inflate totals, counts, and business performance metrics.",
+            "impact_assessment": (
+                "Duplicates can inflate totals, counts, "
+                "and business performance metrics."
+            ),
         })
 
-    # ----------------------------------------------
     # ADVANCED OUTLIER INTELLIGENCE
-    # (replaces the earlier basic outlier loop; read-only analysis,
-    #  the dataframe is never modified and nothing is deleted)
-    # ----------------------------------------------
+
     for col in get_numeric_columns(df):
-        # Non-numeric leftovers -> NaN, +/-inf -> NaN. Position is preserved.
+
         numeric_series = pd.to_numeric(
             df[col],
-            errors="coerce"
+            errors="coerce",
         ).replace([np.inf, -np.inf], np.nan)
 
         values = numeric_series.dropna()
@@ -678,7 +810,6 @@ def analyze_cleaning_recommendations(df):
         if not np.isfinite(iqr) or iqr <= 0:
             continue
 
-        # Statistical boundaries
         lower = q1 - 1.5 * iqr
         upper = q3 + 1.5 * iqr
 
@@ -699,16 +830,18 @@ def analyze_cleaning_recommendations(df):
             "Critical": 0,
             "High": 0,
             "Medium": 0,
-            "Low": 0
+            "Low": 0,
         }
 
-        # Positions (0-based) of outliers in the ORIGINAL row order.
-        # NaN comparisons evaluate to False, so missing rows are skipped.
         outlier_positions = np.flatnonzero(
-            ((numeric_series < lower) | (numeric_series > upper)).to_numpy()
+            (
+                (numeric_series < lower)
+                | (numeric_series > upper)
+            ).to_numpy()
         )
 
         for position in outlier_positions:
+
             row_position = int(position) + 1
             index = numeric_series.index[position]
             value = numeric_series.iloc[position]
@@ -733,6 +866,7 @@ def analyze_cleaning_recommendations(df):
             )
 
             if len(anomaly_details) < MAX_ANOMALIES_PER_COLUMN:
+
                 anomaly_details.append({
                     "row_number": row_position,
                     "index": str(index),
@@ -745,7 +879,7 @@ def analyze_cleaning_recommendations(df):
                     "explanation": (
                         f"Value is {direction} of the "
                         "1.5 × IQR statistical boundary."
-                    )
+                    ),
                 })
 
         if severity_counts["Critical"]:
@@ -770,7 +904,7 @@ def analyze_cleaning_recommendations(df):
                 "q1": safe_number(q1),
                 "q3": safe_number(q3),
                 "median": safe_number(median),
-                "iqr": safe_number(iqr)
+                "iqr": safe_number(iqr),
             },
             "severity_breakdown": severity_counts,
             "anomalies": anomaly_details,
@@ -791,10 +925,13 @@ def analyze_cleaning_recommendations(df):
                 "correlations, forecasts and model training. "
                 "Some unusual values may also represent "
                 "legitimate business events."
-            )
+            ),
         })
 
+    # TEXT QUALITY
+
     for col in df.columns:
+
         if not (
             pd.api.types.is_object_dtype(df[col])
             or pd.api.types.is_string_dtype(df[col])
@@ -811,6 +948,7 @@ def analyze_cleaning_recommendations(df):
         )
 
         if whitespace_count:
+
             recommendations.append({
                 "type": "Extra whitespace",
                 "column": str(col),
@@ -819,9 +957,16 @@ def analyze_cleaning_recommendations(df):
                     whitespace_count / len(values) * 100
                 ),
                 "severity": "Low",
-                "recommendation": "Trim leading and trailing whitespace.",
-                "reason": "Extra spaces can make identical labels appear as different categories.",
-                "impact_assessment": "Category counts and grouping results may become inaccurate.",
+                "recommendation": (
+                    "Trim leading and trailing whitespace."
+                ),
+                "reason": (
+                    "Extra spaces can make identical labels "
+                    "appear as different categories."
+                ),
+                "impact_assessment": (
+                    "Category counts and grouping results may become inaccurate."
+                ),
             })
 
         normalized = values.str.strip().str.casefold()
@@ -834,15 +979,25 @@ def analyze_cleaning_recommendations(df):
         inconsistent_count = int((variants > 1).sum())
 
         if inconsistent_count:
+
             recommendations.append({
                 "type": "Inconsistent category formatting",
                 "column": str(col),
                 "count": inconsistent_count,
                 "percentage": None,
                 "severity": "Low",
-                "recommendation": "Review capitalization and spelling variations before standardizing category labels.",
-                "reason": "Labels may differ only by capitalization or surrounding spaces.",
-                "impact_assessment": "The same category may be counted separately in business summaries.",
+                "recommendation": (
+                    "Review capitalization and spelling variations "
+                    "before standardizing category labels."
+                ),
+                "reason": (
+                    "Labels may differ only by capitalization "
+                    "or surrounding spaces."
+                ),
+                "impact_assessment": (
+                    "The same category may be counted separately "
+                    "in business summaries."
+                ),
             })
 
     severity_counts = Counter(
@@ -859,7 +1014,10 @@ def analyze_cleaning_recommendations(df):
         },
         "original_data_modified": False,
         "recommendations": recommendations,
-        "note": "These are suggestions only. NEXUS does not automatically modify uploaded data.",
+        "note": (
+            "These are suggestions only. NEXUS does not "
+            "automatically modify uploaded data."
+        ),
     }
 
 
@@ -867,7 +1025,14 @@ def analyze_cleaning_recommendations(df):
 # AUTOMATIC INSIGHTS
 # ==================================================
 
-def generate_insights(df, quality, numerical, business, dates, correlations):
+def generate_insights(
+    df,
+    quality,
+    numerical,
+    business,
+    dates,
+    correlations,
+):
     insights = []
 
     if quality["total_missing_values"]:
@@ -881,6 +1046,7 @@ def generate_insights(df, quality, numerical, business, dates, correlations):
         )
 
     for col, stats in numerical.items():
+
         if stats["outlier_count"]:
             insights.append(
                 f"{stats['outlier_count']} potential outliers detected in {col}."
@@ -897,13 +1063,18 @@ def generate_insights(df, quality, numerical, business, dates, correlations):
         )
 
     for category_column, data in business.items():
+
         for metric, best in data["highest_performance"].items():
+
             insights.append(
-                f"{best['category']} has the highest total {metric} within {category_column}."
+                f"{best['category']} has the highest total "
+                f"{metric} within {category_column}."
             )
 
     if not insights:
-        insights.append("No major data quality issues were identified.")
+        insights.append(
+            "No major data quality issues were identified."
+        )
 
     return insights
 
@@ -928,6 +1099,7 @@ def generate_visualizations(df):
     selected_metrics = preferred_metrics or numeric_columns
 
     def save_chart(chart_id, title, chart_type, figure):
+
         charts.append({
             "id": chart_id,
             "title": title,
@@ -950,12 +1122,20 @@ def generate_visualizations(df):
         and df[col].nunique(dropna=False) <= 1000
     ]
 
-    # Category bar charts
+    # CATEGORY BAR CHARTS
+
     for category_col in categorical_columns[:3]:
+
         for metric_col in selected_metrics[:1]:
+
             chart_data = pd.DataFrame({
-                "Category": df[category_col].fillna("(Missing)").astype(str),
-                "Value": pd.to_numeric(df[metric_col], errors="coerce"),
+                "Category": (
+                    df[category_col].fillna("(Missing)").astype(str)
+                ),
+                "Value": pd.to_numeric(
+                    df[metric_col],
+                    errors="coerce",
+                ),
             })
 
             chart_data = (
@@ -968,6 +1148,7 @@ def generate_visualizations(df):
             )
 
             if not chart_data.empty:
+
                 fig = px.bar(
                     chart_data,
                     x="Category",
@@ -983,30 +1164,40 @@ def generate_visualizations(df):
                     fig,
                 )
 
-    # Time-series charts
+    # TIME-SERIES CHARTS
+
     date_columns = [
         col for col in df.columns
         if pd.api.types.is_datetime64_any_dtype(df[col])
     ]
 
     for date_col in date_columns[:1]:
+
         valid_dates = df[date_col].dropna()
 
         if valid_dates.empty:
             continue
 
-        date_range = (valid_dates.max() - valid_dates.min()).days
+        date_range = (
+            valid_dates.max() - valid_dates.min()
+        ).days
+
         frequency = "D" if date_range <= 90 else "MS"
 
         for metric_col in selected_metrics[:3]:
-            trend_data = df[[date_col, metric_col]].copy()
+
+            trend_data = df[
+                [date_col, metric_col]
+            ].copy()
 
             trend_data[metric_col] = pd.to_numeric(
                 trend_data[metric_col],
                 errors="coerce",
             )
 
-            trend_data = trend_data.dropna(subset=[date_col])
+            trend_data = trend_data.dropna(
+                subset=[date_col]
+            )
 
             trend_data = (
                 trend_data.set_index(date_col)[metric_col]
@@ -1018,6 +1209,7 @@ def generate_visualizations(df):
             )
 
             if not trend_data.empty:
+
                 fig = px.line(
                     trend_data,
                     x=date_col,
@@ -1033,8 +1225,10 @@ def generate_visualizations(df):
                     fig,
                 )
 
-    # Histograms
+    # HISTOGRAMS
+
     for metric_col in numeric_columns[:3]:
+
         values = pd.to_numeric(
             df[metric_col],
             errors="coerce",
@@ -1044,6 +1238,7 @@ def generate_visualizations(df):
             continue
 
         if len(values) > MAX_CHART_POINTS:
+
             values = values.sample(
                 n=MAX_CHART_POINTS,
                 random_state=42,
@@ -1063,11 +1258,16 @@ def generate_visualizations(df):
             fig,
         )
 
-    # Correlation heatmap
+    # CORRELATION HEATMAP
+
     if len(numeric_columns) >= 2:
-        correlation = df[numeric_columns].corr(method="pearson")
+
+        correlation = df[numeric_columns].corr(
+            method="pearson"
+        )
 
         if not correlation.empty:
+
             fig = px.imshow(
                 correlation,
                 text_auto=".2f",
@@ -1096,10 +1296,13 @@ def generate_visualizations(df):
 
 def detect_anomalies(df):
     anomalies = []
+
     numeric_columns = get_numeric_columns(df)
 
-    # Individual numerical outliers
+    # INDIVIDUAL NUMERICAL OUTLIERS
+
     for column in numeric_columns:
+
         original_values = pd.to_numeric(
             df[column],
             errors="coerce",
@@ -1112,12 +1315,14 @@ def detect_anomalies(df):
 
         q1 = float(values.quantile(0.25))
         q3 = float(values.quantile(0.75))
+
         iqr = q3 - q1
 
         if not np.isfinite(iqr) or iqr <= 0:
             continue
 
         median = float(values.median())
+
         lower_bound = q1 - 1.5 * iqr
         upper_bound = q3 + 1.5 * iqr
 
@@ -1137,7 +1342,9 @@ def detect_anomalies(df):
         )[:MAX_ANOMALIES_PER_COLUMN]
 
         for position in unusual_positions:
+
             value = float(original_values.iloc[position])
+
             deviation_ratio = abs(value - median) / iqr
 
             if deviation_ratio >= 6:
@@ -1150,7 +1357,8 @@ def detect_anomalies(df):
                 severity = "Low"
 
             direction = (
-                "unusually high" if value > upper_bound
+                "unusually high"
+                if value > upper_bound
                 else "unusually low"
             )
 
@@ -1170,7 +1378,8 @@ def detect_anomalies(df):
                 ),
             })
 
-    # Business metric period drops
+    # BUSINESS METRIC PERIOD DROPS
+
     date_columns = [
         col for col in df.columns
         if pd.api.types.is_datetime64_any_dtype(df[col])
@@ -1184,8 +1393,6 @@ def detect_anomalies(df):
         )
     ]
 
-    # Avoid misleading aggregate comparisons when the dataset
-    # contains multiple product/category/customer groups.
     group_columns = [
         col for col in df.columns
         if col not in date_columns
@@ -1199,7 +1406,9 @@ def detect_anomalies(df):
     ]
 
     if not group_columns:
+
         for date_column in date_columns[:1]:
+
             valid_dates = df[date_column].dropna()
 
             if valid_dates.nunique() < 3:
@@ -1212,6 +1421,7 @@ def detect_anomalies(df):
             frequency = "D" if date_range <= 90 else "MS"
 
             for metric_column in business_metrics[:5]:
+
                 trend_data = df[
                     [date_column, metric_column]
                 ].copy()
@@ -1234,23 +1444,28 @@ def detect_anomalies(df):
                     .sum(min_count=1)
                 )
 
-                # Missing periods must not be skipped.
-                # Compare only genuinely consecutive periods.
                 percentage_changes = (
                     period_totals.pct_change(fill_method=None) * 100
                 )
 
                 for position in range(1, len(period_totals)):
+
                     previous_period = period_totals.index[position - 1]
                     period = period_totals.index[position]
 
                     previous_value = period_totals.iloc[position - 1]
                     current_value = period_totals.iloc[position]
 
-                    if pd.isna(previous_value) or pd.isna(current_value):
+                    if (
+                        pd.isna(previous_value)
+                        or pd.isna(current_value)
+                    ):
                         continue
 
-                    if not np.isfinite(previous_value) or not np.isfinite(current_value):
+                    if (
+                        not np.isfinite(previous_value)
+                        or not np.isfinite(current_value)
+                    ):
                         continue
 
                     if previous_value <= 0:
@@ -1258,7 +1473,10 @@ def detect_anomalies(df):
 
                     percentage_change = percentage_changes.iloc[position]
 
-                    if pd.isna(percentage_change) or percentage_change > -20:
+                    if (
+                        pd.isna(percentage_change)
+                        or percentage_change > -20
+                    ):
                         continue
 
                     if percentage_change <= -70:
@@ -1277,7 +1495,9 @@ def detect_anomalies(df):
                         "previous_period": previous_period.isoformat(),
                         "value": safe_value(current_value),
                         "previous_value": safe_value(previous_value),
-                        "change_percentage": safe_number(percentage_change),
+                        "change_percentage": safe_number(
+                            percentage_change
+                        ),
                         "severity": severity,
                         "explanation": (
                             f"{metric_column} decreased by "
@@ -1318,6 +1538,8 @@ def detect_anomalies(df):
             "comparisons unreliable."
         ),
     }
+
+
 # ==================================================
 # COMPLETE DATASET ANALYSIS
 # ==================================================
@@ -1387,7 +1609,9 @@ def validate_xlsx(content):
     buffer.seek(0)
 
     try:
+
         with zipfile.ZipFile(buffer) as archive:
+
             entries = archive.infolist()
 
             if len(entries) > MAX_XLSX_FILES:
@@ -1396,7 +1620,9 @@ def validate_xlsx(content):
                     detail="Excel file contains too many internal files.",
                 )
 
-            total_size = sum(item.file_size for item in entries)
+            total_size = sum(
+                item.file_size for item in entries
+            )
 
             if total_size > MAX_XLSX_UNCOMPRESSED:
                 raise HTTPException(
@@ -1405,16 +1631,24 @@ def validate_xlsx(content):
                 )
 
             for item in entries:
+
                 if item.file_size > 0:
-                    ratio = item.file_size / max(item.compress_size, 1)
+
+                    ratio = (
+                        item.file_size / max(item.compress_size, 1)
+                    )
 
                     if ratio > MAX_COMPRESSION_RATIO:
                         raise HTTPException(
                             status_code=400,
-                            detail="Excel file has a suspicious compression ratio.",
+                            detail=(
+                                "Excel file has a suspicious "
+                                "compression ratio."
+                            ),
                         )
 
     except zipfile.BadZipFile:
+
         raise HTTPException(
             status_code=400,
             detail="Invalid Excel archive.",
@@ -1422,6 +1656,7 @@ def validate_xlsx(content):
 
 
 def validate_dataframe(df):
+
     if df.empty:
         raise HTTPException(
             status_code=400,
@@ -1470,6 +1705,7 @@ def validate_dataframe(df):
 # ==================================================
 
 async def read_dataset_upload(file):
+
     filename = file.filename or ""
     extension = os.path.splitext(filename)[1].lower()
 
@@ -1494,6 +1730,7 @@ async def read_dataset_upload(file):
         )
 
     if extension == ".csv":
+
         if b"\x00" in content:
             raise HTTPException(
                 status_code=400,
@@ -1501,11 +1738,14 @@ async def read_dataset_upload(file):
             )
 
         try:
+
             df = pd.read_csv(
                 io.BytesIO(content),
                 nrows=MAX_ROWS + 1,
             )
+
         except UnicodeDecodeError:
+
             df = pd.read_csv(
                 io.BytesIO(content),
                 encoding="latin-1",
@@ -1513,6 +1753,7 @@ async def read_dataset_upload(file):
             )
 
     else:
+
         validate_xlsx(content)
 
         df = pd.read_excel(
@@ -1528,10 +1769,12 @@ async def read_dataset_upload(file):
 
 # ==================================================
 # HOME AND HEALTH
+# PUBLIC ENDPOINTS - NO API KEY REQUIRED
 # ==================================================
 
 @app.get("/")
 def home():
+
     return {
         "agent": "NEXUS",
         "platform": "MarketMind AI",
@@ -1546,6 +1789,7 @@ def home():
 
 @app.get("/health")
 def health():
+
     return {
         "agent": "NEXUS",
         "status": "healthy",
@@ -1555,11 +1799,17 @@ def health():
 
 # ==================================================
 # DATASET UPLOAD AND ANALYSIS
+# PROTECTED ENDPOINT
 # ==================================================
 
 @app.post("/upload")
-async def upload_dataset(file: UploadFile = File(...)):
+async def upload_dataset(
+    file: UploadFile = File(...),
+    _: bool = Depends(verify_api_key),
+):
+
     try:
+
         df, filename = await read_dataset_upload(file)
 
         analysis = analyze_dataset(df)
@@ -1578,6 +1828,7 @@ async def upload_dataset(file: UploadFile = File(...)):
         raise
 
     except Exception:
+
         raise HTTPException(
             status_code=400,
             detail=(
@@ -1592,30 +1843,31 @@ async def upload_dataset(file: UploadFile = File(...)):
 
 # ==================================================
 # CLEANING PREVIEW
+# PROTECTED ENDPOINT
 # ==================================================
 
-
 @app.post("/clean/preview")
-async def preview_cleaning(file: UploadFile = File(...)):
+async def preview_cleaning(
+    file: UploadFile = File(...),
+    _: bool = Depends(verify_api_key),
+):
+
     try:
+
         df, filename = await read_dataset_upload(file)
 
-        # Preserve the uploaded dataset.
         original_df = df.copy(deep=True)
 
-        # 1. Detect data quality issues.
         issues = detect_cleaning_issues(
             original_df.copy(deep=True)
         )
 
-        # 2. Generate smart cleaning recommendations.
         cleaning_recommendations = (
             analyze_cleaning_recommendations(
                 original_df.copy(deep=True)
             )
         )
 
-        # 3. Detect statistical anomalies.
         anomaly_results = detect_anomalies(
             original_df.copy(deep=True)
         )
@@ -1625,13 +1877,9 @@ async def preview_cleaning(file: UploadFile = File(...)):
             "status": "success",
             "version": APP_VERSION,
             "filename": os.path.basename(filename),
-
             "preview": issues,
-
             "cleaning_recommendations": cleaning_recommendations,
-
             "anomaly_analysis": anomaly_results,
-
             "original_data_modified": False,
         }
 
@@ -1639,6 +1887,7 @@ async def preview_cleaning(file: UploadFile = File(...)):
         raise
 
     except Exception:
+
         raise HTTPException(
             status_code=400,
             detail="Unable to generate cleaning preview.",
@@ -1650,21 +1899,27 @@ async def preview_cleaning(file: UploadFile = File(...)):
 
 # ==================================================
 # APPLY CLEANING AND EXPORT ZIP
+# PROTECTED ENDPOINT
 # ==================================================
 
 @app.post("/clean/apply")
 async def apply_dataset_cleaning(
     file: UploadFile = File(...),
     options: str = Form("{}"),
+    _: bool = Depends(verify_api_key),
 ):
+
     try:
+
         try:
+
             cleaning_options = json.loads(options)
 
             if not isinstance(cleaning_options, dict):
                 raise ValueError("Options must be a JSON object.")
 
         except (json.JSONDecodeError, ValueError):
+
             raise HTTPException(
                 status_code=400,
                 detail="Invalid cleaning options JSON.",
@@ -1672,10 +1927,8 @@ async def apply_dataset_cleaning(
 
         original_df, filename = await read_dataset_upload(file)
 
-        # Preserve the original data.
         original_df = original_df.copy(deep=True)
 
-        # Apply cleaning to a separate copy.
         cleaned_df, changes = apply_cleaning(
             original_df.copy(deep=True),
             cleaning_options,
@@ -1684,6 +1937,11 @@ async def apply_dataset_cleaning(
         if not isinstance(cleaned_df, pd.DataFrame):
             raise ValueError(
                 "Cleaning function did not return a DataFrame."
+            )
+
+        if len(cleaned_df) > MAX_ROWS:
+            raise ValueError(
+                "Cleaned dataset exceeds the row limit."
             )
 
         if len(cleaned_df.columns) > MAX_COLUMNS:
@@ -1696,7 +1954,8 @@ async def apply_dataset_cleaning(
                 "Cleaned dataset exceeds the maximum cell limit."
             )
 
-        # Build cleaned CSV in memory.
+        # BUILD CLEANED CSV IN MEMORY
+
         csv_buffer = io.BytesIO()
 
         cleaned_df.to_csv(
@@ -1710,16 +1969,18 @@ async def apply_dataset_cleaning(
             "version": APP_VERSION,
             "original_filename": os.path.basename(filename),
 
-            # Dataset dimensions
             "original_rows": int(len(original_df)),
             "cleaned_rows": int(len(cleaned_df)),
             "original_columns": int(len(original_df.columns)),
             "cleaned_columns": int(len(cleaned_df.columns)),
 
-            # Before and after cleaning statistics
             "before_cleaning": {
-                "missing_values": int(original_df.isna().sum().sum()),
-                "duplicate_rows": int(original_df.duplicated().sum()),
+                "missing_values": int(
+                    original_df.isna().sum().sum()
+                ),
+                "duplicate_rows": int(
+                    original_df.duplicated().sum()
+                ),
                 "data_types": {
                     str(column): str(dtype)
                     for column, dtype in original_df.dtypes.items()
@@ -1730,8 +1991,12 @@ async def apply_dataset_cleaning(
             },
 
             "after_cleaning": {
-                "missing_values": int(cleaned_df.isna().sum().sum()),
-                "duplicate_rows": int(cleaned_df.duplicated().sum()),
+                "missing_values": int(
+                    cleaned_df.isna().sum().sum()
+                ),
+                "duplicate_rows": int(
+                    cleaned_df.duplicated().sum()
+                ),
                 "data_types": {
                     str(column): str(dtype)
                     for column, dtype in cleaned_df.dtypes.items()
@@ -1741,12 +2006,12 @@ async def apply_dataset_cleaning(
                 ),
             },
 
-            # Audit trail
             "changes": changes,
             "original_data_modified": False,
         }
 
-        # Create ZIP in memory. Nothing is saved to disk.
+        # CREATE ZIP IN MEMORY
+
         zip_buffer = io.BytesIO()
 
         with zipfile.ZipFile(
@@ -1791,6 +2056,7 @@ async def apply_dataset_cleaning(
         raise
 
     except Exception:
+
         raise HTTPException(
             status_code=400,
             detail=(
@@ -1801,5 +2067,3 @@ async def apply_dataset_cleaning(
 
     finally:
         await file.close()
-
-
