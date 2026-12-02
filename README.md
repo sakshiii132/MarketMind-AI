@@ -2,9 +2,9 @@
 
 ### AI-Powered Business Intelligence & Multi-Agent Analytics Platform
 
-\<p align="center">
-&#x20; An intelligent analytics platform designed to transform raw business data into actionable insights, predictions, and data-driven decisions.
-\</p>
+
+An intelligent analytics platform designed to transform raw business data into actionable insights, predictions, and data-driven decisions.
+
 
 **Project Status:** 🚧 Actively Under Development
 
